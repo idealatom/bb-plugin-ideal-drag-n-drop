@@ -1,45 +1,99 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { constants } from "node:fs";
+import { copyFile, mkdtemp, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, sep } from "node:path";
 import { promisify } from "node:util";
 import { defineRpcContract, experimental_PluginRpcRefusal, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
+/** The name to give the file when it differs from its own, such as an upload's original name. */
+const name = z
+  .string()
+  .regex(/^(?!\.\.?$)[^/]+$/)
+  .optional();
+
+export const dragFile = z.union([
+  /** A file on the machine of the thread that shows it; `null` when no thread shows it. */
+  z.object({ path: z.string().startsWith("/"), name, threadId: z.string().nullable() }).strict(),
+  /** An upload, by its path among the project's uploads. */
+  z.object({ path: z.string().regex(/^[^/]/), name, projectId: z.string().regex(/^[\w-]+$/) }).strict(),
+]);
+export type DragFile = z.infer<typeof dragFile>;
+
 export const rpcContract = defineRpcContract({
-  attachFile: {
-    input: z.object({ path: z.string().startsWith("/") }).strict(),
-    output: z.null(),
-  },
+  attachFile: { input: dragFile, output: z.null() },
 });
 
 /**
- * bb's window has just started dragging `path` as plain text. Waits for that text to reach the
- * system-wide drag pasteboard, then replaces it with the file, so the drop target gets a real file.
+ * bb's window has just started dragging `marker` as plain text. Waits for that text to reach the
+ * system-wide drag pasteboard, then replaces it with `file`, so the drop target gets a real file.
  */
 const ATTACH_FILE = `
 ObjC.import("AppKit");
 
-function run([path]) {
+function run([marker, file]) {
   const pasteboard = $.NSPasteboard.pasteboardWithName($.NSPasteboardNameDrag);
   const deadline = Date.now() + 2000;
-  while (ObjC.unwrap(pasteboard.stringForType($.NSPasteboardTypeString)) !== path) {
+  while (ObjC.unwrap(pasteboard.stringForType($.NSPasteboardTypeString)) !== marker) {
     if (Date.now() > deadline) throw new Error("the drag never reached the pasteboard");
     delay(0.005);
   }
   pasteboard.clearContents;
-  pasteboard.writeObjects($([$.NSURL.fileURLWithPath(path)]));
+  if (!pasteboard.writeObjects($([$.NSURL.fileURLWithPath(file)]))) throw new Error("the pasteboard refused the file");
   // AppKit sends the write from the run loop; without this pass it is often lost on exit.
   $.NSRunLoop.currentRunLoop.runModeBeforeDate($.NSDefaultRunLoopMode, $.NSDate.distantPast);
 }
 `;
 
+/**
+ * A copy of `path` called `name` in a folder of its own, for apps that keep a dropped file's name. On APFS the copy is
+ * a clone. A new folder each time: the drop target may open the copy and change it, and macOS clears the temporary folder.
+ */
+async function copyNamed(path: string, name: string) {
+  const copy = join(await mkdtemp(join(tmpdir(), "bb-ideal-drag-n-drop-")), name);
+  await copyFile(path, copy, constants.COPYFILE_FICLONE);
+  return copy;
+}
+
 export default function plugin(bb: BbPluginApi) {
+  /** Where `file` is on this Mac, which runs the bb server and the drag. */
+  async function localPath(file: DragFile) {
+    const { dataDir, primaryHostId } = await bb.sdk.system.config();
+    if ("projectId" in file) {
+      // bb keeps uploads per project in its data directory, on this Mac whatever machine the thread runs on.
+      const uploads = join(dataDir, "attachments", file.projectId);
+      const path = join(uploads, file.path);
+      if (!path.startsWith(`${uploads}${sep}`)) {
+        throw new experimental_PluginRpcRefusal({ code: "invalid", message: `Not an upload: ${file.path}` });
+      }
+      return path;
+    }
+    if (file.threadId !== null) {
+      // A thread without an environment runs on the bb server.
+      const { environmentId } = await bb.sdk.threads.get({ threadId: file.threadId });
+      const hostId = environmentId === null ? primaryHostId : (await bb.sdk.environments.get({ environmentId })).hostId;
+      if (hostId !== primaryHostId) {
+        throw new experimental_PluginRpcRefusal({ code: "forbidden", message: `${file.path} is on another machine` });
+      }
+    }
+    return file.path;
+  }
+
   bb.rpc.register(rpcContract, {
-    async attachFile({ path }) {
-      if (!existsSync(path)) {
+    async attachFile(file) {
+      const path = await localPath(file);
+      try {
+        await stat(path);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         throw new experimental_PluginRpcRefusal({ code: "not_found", message: `File not found: ${path}` });
       }
       try {
-        await promisify(execFile)("/usr/bin/osascript", ["-l", "JavaScript", "-e", ATTACH_FILE, path]);
+        const dropped = file.name === undefined || file.name === basename(path) ? path : await copyNamed(path, file.name);
+        // The app dragged `file.path` as text; Chromium puts it on the pasteboard before this process starts.
+        // `--`: bb stores some uploads under names that start with a dash.
+        await promisify(execFile)("/usr/bin/osascript", ["-l", "JavaScript", "-e", ATTACH_FILE, "--", file.path, dropped]);
       } catch (error) {
         bb.log.error(`attachFile failed: ${(error as { stderr?: string }).stderr || error}`);
         throw new Error(`Could not attach the file to the drag: ${path}`);

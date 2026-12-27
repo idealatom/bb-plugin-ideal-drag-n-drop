@@ -1,6 +1,6 @@
 {
-  "name": "bb-plugin-drag-files",
-  "version": "0.1.0",
+  "name": "bb-plugin-ideal-drag-n-drop",
+  "version": "0.2.0",
   "keywords": [
     "bb-plugin",
     "drag-and-drop",
@@ -13,7 +13,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/idealatom/bb-plugin-drag-files.git"
+    "url": "git+https://github.com/idealatom/bb-plugin-ideal-drag-n-drop.git"
   },
   "type": "module",
   "engines": {
@@ -21,8 +21,8 @@
     "bbPluginSdk": ">=0.6.255"
   },
   "bb": {
-    "name": "Drag Files",
-    "description": "Drag a file or folder link from a chat straight into Telegram, Finder or any other Mac app.",
+    "name": "Ideal Drag-n-Drop",
+    "description": "Drag a file from a chat, a link or an attachment, into Telegram, Finder or any other Mac app, or onto a bb composer to attach it.",
     "branding": {
       "icon": "File"
     },
