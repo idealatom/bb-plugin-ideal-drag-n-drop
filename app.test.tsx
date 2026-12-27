@@ -89,6 +89,8 @@ it("drags the file or folder behind a chat link and leaves other links alone", (
   // A link in a timeline belongs to that timeline's thread, as in a split pane or an embedded chat.
   document.body.insertAdjacentHTML("beforeend", `<div data-timeline-row-id="thr_2:assistant:kind:assistant"><a id="other" href="/tmp/LICENSE">x</a></div>`);
   expect(carried(drag(document.getElementById("other")!))).toEqual({ path: "/tmp/LICENSE", threadId: "thr_2" });
+  // The attribute would make the link's text unselectable.
+  expect(document.getElementById("other")!.hasAttribute("draggable")).toBe(false);
   slot.lifecycle.unmount();
 });
 

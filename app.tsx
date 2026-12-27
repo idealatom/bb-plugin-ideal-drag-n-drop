@@ -191,10 +191,11 @@ function DragOverlay() {
     };
 
     // Buttons, such as bb's attachment chips and Image Preview's tiles, drag only once marked draggable.
+    // Links drag as they are, and Chromium makes the text of an element with the attribute unselectable.
     const onPointerDown = (event: PointerEvent) => {
       const source = fileSource(event.target, focusedThread.current);
       if (source === null) return;
-      source.element.draggable = true;
+      if (!source.element.draggable) source.element.draggable = true;
       const press = { path: source.file.path, folder: false };
       pressed = press;
       // Only a link may be a folder. A file the server can't find goes as a file, and the drag reports it.
