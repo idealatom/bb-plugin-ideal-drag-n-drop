@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { toast } from "sonner";
 import {
   definePluginApp,
+  experimental_Icon as Icon,
   experimental_useThread,
   useBbContext,
   useBbNavigate,
@@ -141,21 +142,44 @@ async function attach(form: HTMLFormElement, dragged: string) {
   if (!drop.defaultPrevented) throw new Error(`This composer did not take ${name}`);
 }
 
+/**
+ * Shows the drag as a chip with the file's icon and name, in bb's colors and font, instead of Chromium's picture of the
+ * link or button. Chromium draws the chip from the page as the drag starts, so it stays there, off screen, until then.
+ */
+function showChip(dataTransfer: DataTransfer, name: string, icon: Node) {
+  const chip = document.createElement("div");
+  chip.style.cssText = `position: fixed; top: 0; left: -10000px; display: flex; align-items: center; gap: 6px;
+    max-width: 320px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 9999px;
+    background: var(--popover); color: var(--popover-foreground); font: 500 var(--text-sm) / 1.25 var(--font-sans);`;
+  const label = document.createElement("span");
+  label.style.cssText = "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;";
+  label.textContent = name;
+  chip.append(icon, label);
+  document.body.append(chip);
+  // The mouse holds the chip by its icon.
+  dataTransfer.setDragImage(chip, 18, chip.offsetHeight / 2);
+  setTimeout(() => chip.remove());
+}
+
 function showError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   toast.error(message, { id: message });
 }
 
 /**
- * Drags a file as its path; the server swaps that text for the file while the drag is in flight. Dropped on a composer,
- * the file is attached. Lights up the sidebar thread under a drag of files, and opens it once the drag rests there.
+ * Drags a file as its path, shown as a chip; the server swaps that text for the file while the drag is in flight. Dropped
+ * on a composer, the file is attached. Lights up the sidebar thread under a drag of files, and opens it once the drag
+ * rests there. Renders only the hidden icons the chips copy.
  */
 function DragOverlay() {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const focusedThread = useRef<string | null>(null);
   focusedThread.current = useBbContext().threadId;
+  const icons = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // The file last pressed, and whether the server found it to be a folder.
+    let pressed: { path: string; folder: boolean } | null = null;
     // The drag in flight: the server's answer, which matters only if the drop is not on a composer.
     let drag: { answer: Promise<unknown>; onComposer: boolean } | null = null;
     let hovered: { row: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
@@ -169,7 +193,17 @@ function DragOverlay() {
     // Buttons, such as bb's attachment chips and Image Preview's tiles, drag only once marked draggable.
     const onPointerDown = (event: PointerEvent) => {
       const source = fileSource(event.target, focusedThread.current);
-      if (source !== null) source.element.draggable = true;
+      if (source === null) return;
+      source.element.draggable = true;
+      const press = { path: source.file.path, folder: false };
+      pressed = press;
+      // Only a link may be a folder. A file the server can't find goes as a file, and the drag reports it.
+      if (source.element instanceof HTMLAnchorElement) {
+        rpc.call("isFolder", source.file).then(
+          (folder) => (press.folder = folder),
+          () => {},
+        );
+      }
     };
     const onDragStart = (event: DragEvent) => {
       const file = fileSource(event.target, focusedThread.current)?.file;
@@ -179,6 +213,8 @@ function DragOverlay() {
       event.dataTransfer.setData("text/plain", file.path);
       event.dataTransfer.setData(DRAG_FILE_TYPE, JSON.stringify(file));
       event.dataTransfer.effectAllowed = "copy";
+      const folder = pressed?.path === file.path && pressed.folder;
+      showChip(event.dataTransfer, file.name ?? baseName(file.path), icons.current!.children[folder ? 1 : 0]!.cloneNode(true));
       const answer = rpc.call("attachFile", file).then(
         () => null,
         (error: unknown) => error,
@@ -228,7 +264,13 @@ function DragOverlay() {
       leaveThread();
     };
   }, [rpc, navigate]);
-  return null;
+  // bb's icons for the drag's chip, which `showChip` builds outside React the moment the drag starts.
+  return (
+    <div ref={icons} hidden>
+      <Icon name="File" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <Icon name="Folder" className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+    </div>
+  );
 }
 
 export default definePluginApp((app) => {

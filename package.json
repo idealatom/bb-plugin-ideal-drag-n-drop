@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-ideal-drag-n-drop",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "keywords": [
     "bb-plugin",
     "drag-and-drop",
@@ -22,7 +22,7 @@
   },
   "bb": {
     "name": "Ideal Drag-n-Drop",
-    "description": "Drag a file from a chat, a link or an attachment, into Telegram, Finder or any other Mac app, or onto a bb composer to attach it.",
+    "description": "Drag files from bb chats into Telegram, Finder or any other Mac app, or into another thread to attach them.",
     "branding": {
       "icon": "File"
     },
@@ -31,7 +31,12 @@
     "skills": []
   },
   "bbMarketplace": {
-    "category": "thread-content"
+    "category": "thread-content",
+    "screenshots": [
+      "./screenshots/drag-between-threads.webp",
+      "./screenshots/drag-over-thread.webp",
+      "./screenshots/dropped-on-composer.webp"
+    ]
   },
   "scripts": {
     "build": "bb plugin build",

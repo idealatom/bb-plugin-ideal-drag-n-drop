@@ -17,10 +17,13 @@ await writeFile(join(dataDir, "attachments", "p1", "---1-x.xlsx"), "sheet");
 vi.stubEnv("TMPDIR", dataDir);
 afterAll(() => rm(dataDir, { recursive: true, force: true }));
 
-// The SDK's fake host needs a native SQLite module; the handler needs only these calls.
+// The SDK's fake host needs a native SQLite module; the handlers need only these calls.
 let attachFile!: (file: DragFile) => Promise<null>;
+let isFolder!: (file: DragFile) => Promise<boolean>;
 plugin({
-  rpc: { register: (_contract: unknown, handlers: { attachFile: typeof attachFile }) => ({ attachFile } = handlers) },
+  rpc: {
+    register: (_contract: unknown, handlers: { attachFile: typeof attachFile; isFolder: typeof isFolder }) => ({ attachFile, isFolder } = handlers),
+  },
   log: { error: () => {} },
   sdk: {
     system: { config: async () => ({ dataDir, primaryHostId: "host_mac" }) },
@@ -28,7 +31,9 @@ plugin({
     environments: { get: async ({ environmentId }: { environmentId: string }) => ({ hostId: environmentId === "env_thr_remote" ? "host_vm" : "host_mac" }) },
   },
 } as unknown as BbPluginApi);
-const harness = { callRpc: (_method: "attachFile", file: DragFile) => attachFile(file) };
+const harness = {
+  callRpc: (method: "attachFile" | "isFolder", file: DragFile) => (method === "attachFile" ? attachFile : isFolder)(file),
+};
 
 /** What each osascript run was given after its script: the marker and the file, behind `--`, as a marker may start with a dash. */
 const dragged = () => vi.mocked(execFile).mock.calls.map((call) => (call[1] as string[]).slice(-3));
@@ -56,4 +61,10 @@ it("refuses a path outside the project's uploads, a file on another machine, and
   for (const file of [{ path: "x.png", projectId: "../p2" }, { path: "/etc/hosts", projectId: "p1" }]) {
     expect(dragFile.safeParse(file).success).toBe(false);
   }
+});
+
+it("tells a folder from a file, on this Mac only", async () => {
+  expect(await harness.callRpc("isFolder", { path: dataDir, threadId: "thr_local" })).toBe(true);
+  expect(await harness.callRpc("isFolder", { path: "---1-x.xlsx", projectId: "p1" })).toBe(false);
+  await expect(harness.callRpc("isFolder", { path: dataDir, threadId: "thr_remote" })).rejects.toThrow("on another machine");
 });

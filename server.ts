@@ -23,6 +23,7 @@ export type DragFile = z.infer<typeof dragFile>;
 
 export const rpcContract = defineRpcContract({
   attachFile: { input: dragFile, output: z.null() },
+  isFolder: { input: dragFile, output: z.boolean() },
 });
 
 /**
@@ -99,6 +100,10 @@ export default function plugin(bb: BbPluginApi) {
         throw new Error(`Could not attach the file to the drag: ${path}`);
       }
       return null;
+    },
+    // For the drag's icon: a link to a folder looks like a link to a file without an extension.
+    async isFolder(file) {
+      return (await stat(await localPath(file))).isDirectory();
     },
   });
 }

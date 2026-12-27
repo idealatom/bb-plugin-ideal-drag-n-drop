@@ -10,11 +10,16 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 const app = await loadPluginApp(() => import("./app"));
 const overlay = app.appOverlays[0]!;
 const messageFiles = app.messageActions[0]!;
-const rpc: PluginRpcTestHandlers<typeof rpcContract> = { attachFile: () => null };
+const folders = ["/Users/me/папка 2/", "/Users/me/папка"];
+const rpc: PluginRpcTestHandlers<typeof rpcContract> = { attachFile: () => null, isFolder: ({ path }) => folders.includes(path) };
 const DRAG_FILE_TYPE = "application/x-bb-ideal-drag-n-drop";
+
+/** The chips the drags showed, as Chromium saw them when each drag started. */
+const chips: { name: string; icon: string | null; onPage: boolean; x: number }[] = [];
 
 afterEach(() => {
   document.body.innerHTML = "";
+  chips.length = 0;
   vi.useRealTimers();
   vi.mocked(toast.error).mockClear();
 });
@@ -28,6 +33,10 @@ function fire(target: Element, type: string, data = new Map<string, string>(), f
     clearData: () => data.clear(),
     setData: (format: string, value: string) => data.set(format, value),
     getData: (format: string) => data.get(format) ?? "",
+    setDragImage: (chip: Element, x: number) => {
+      const icon = chip.firstElementChild!.getAttribute("data-icon");
+      chips.push({ name: chip.lastElementChild!.textContent!, icon, onPage: chip.isConnected, x });
+    },
   };
   const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { dataTransfer }, fields);
   target.dispatchEvent(event);
@@ -72,11 +81,48 @@ it("drags the file or folder behind a chat link and leaves other links alone", (
   const paths = ["/Users/me/отчёт #1.pdf", "/Users/me/папка 2/", "/tmp/LICENSE"];
   const hrefs = ["file:///Users/me/%D0%BE%D1%82%D1%87%D1%91%D1%82%20%231.pdf#L12", "/Users/me/%D0%BF%D0%B0%D0%BF%D0%BA%D0%B0%202/", "/tmp/LICENSE"];
   expect(hrefs.map((href) => carried(dragLink(href)))).toEqual(paths.map((path) => ({ path, threadId: "thr_1" })));
-  expect(slot.inspection.rpcCalls.map((call) => call.input)).toEqual(paths.map((path) => ({ path, threadId: "thr_1" })));
+  const calls = (method: string) => slot.inspection.rpcCalls.filter((call) => call.method === method).map((call) => call.input);
+  expect(calls("attachFile")).toEqual(paths.map((path) => ({ path, threadId: "thr_1" })));
+  // Pressing a link asks whether it is a folder, for the drag's icon.
+  expect(calls("isFolder")).toEqual(calls("attachFile"));
 
   // A link in a timeline belongs to that timeline's thread, as in a split pane or an embedded chat.
   document.body.insertAdjacentHTML("beforeend", `<div data-timeline-row-id="thr_2:assistant:kind:assistant"><a id="other" href="/tmp/LICENSE">x</a></div>`);
   expect(carried(drag(document.getElementById("other")!))).toEqual({ path: "/tmp/LICENSE", threadId: "thr_2" });
+  slot.lifecycle.unmount();
+});
+
+it("shows the drag as a chip with the file's icon and name", async () => {
+  const slot = renderSlot(overlay, {}, { rpc, context: { threadId: "thr_1" } });
+  // bb links a path in inline code once it finds the file there; a folder's link has no trailing slash.
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<a id="code" data-clipboard-inline-code href="file:///Users/me/%D0%BF%D0%B0%D0%BF%D0%BA%D0%B0">/Users/me/папка</a>
+    <a id="file" href="file:///Users/me/%D0%BE%D1%82%D1%87%D1%91%D1%82.pdf">отчёт.pdf</a>`,
+  );
+  const settled = () => new Promise((resolve) => setTimeout(resolve));
+  const onPage = () => document.querySelectorAll("div[style*='-10000px']").length;
+  const dragged = [];
+  for (const id of ["code", "file"]) {
+    fire(document.getElementById(id)!, "pointerdown");
+    // The server says whether it is a folder before the mouse moves far enough to start the drag.
+    await settled();
+    const data = new Map<string, string>();
+    fire(document.getElementById(id)!, "dragstart", data);
+    dragged.push(carried(data));
+  }
+  expect(dragged).toEqual([
+    { path: "/Users/me/папка", threadId: "thr_1" },
+    { path: "/Users/me/отчёт.pdf", threadId: "thr_1" },
+  ]);
+  expect(chips).toEqual([
+    { name: "папка", icon: "Folder", onPage: true, x: 18 },
+    { name: "отчёт.pdf", icon: "File", onPage: true, x: 18 },
+  ]);
+  // Chromium has drawn the chip as the drag started; it leaves the page.
+  expect(onPage()).toBe(1);
+  await settled();
+  expect(onPage()).toBe(0);
   slot.lifecycle.unmount();
 });
 
@@ -130,6 +176,8 @@ it("drags the images bb serves and the file chips of user messages", () => {
   for (const id of ["copy", "foreign", "swipe"]) expect(dragged(id)).toEqual({});
   expect(document.getElementById("copy")!.draggable).toBe(false);
   expect(page.inspection.rpcCalls).toHaveLength(9);
+  // An upload's chip shows the name bb shows.
+  expect(chips.map((chip) => chip.name)).toEqual(["image-1.png", "shot.png", "clip.mp4", "Отчёт.xlsx", "Отчёт.xlsx", "a · b.txt", "a", "host.txt", "a b.png"]);
   page.lifecycle.unmount();
   project.lifecycle.unmount();
 });
@@ -166,6 +214,7 @@ it("drops a file on a composer as Finder would, so bb uploads it", async () => {
   );
   // The server can't put the image on the drag: it is on another machine.
   const refusing: typeof rpc = {
+    ...rpc,
     attachFile: ({ path }) => {
       if (path.endsWith("снимок.png")) throw new Error("снимок.png is on another machine");
       return null;
