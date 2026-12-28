@@ -6,8 +6,10 @@ import {
   experimental_useThread,
   useBbContext,
   useBbNavigate,
+  useComposer,
   useRpc,
   type ComposerAttachment,
+  type PluginComposerApi,
 } from "@get-bb/plugin-sdk/app";
 import type { DragFile, rpcContract } from "./server";
 
@@ -30,8 +32,14 @@ const THUMBNAIL_PX = 160;
 /** bb's own limit on an attachment, 35 MB. */
 const MAX_ATTACHMENT_BYTES = 36_700_160;
 
+/** Files attached to a message or a draft; relative paths are uploads of `projectId`, absolute ones are on `threadId`'s machine. */
+type Attached = { files: readonly ComposerAttachment[]; threadId: string | null; projectId: string | null };
+
 /** The file attachments of the user messages bb has drawn, by message id. */
-const messageFiles = new Map<string, { files: ComposerAttachment[]; threadId: string; projectId: string }>();
+const messageFiles = new Map<string, Attached>();
+
+/** The composers on screen that hold attachments, by the marker `ComposerMarker` draws in each. */
+const composers = new Map<Element, PluginComposerApi>();
 
 const baseName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
 
@@ -70,26 +78,44 @@ function chipName(chip: Element, names: readonly string[]) {
   return names.filter((name) => label === name || label.startsWith(`${name} · `)).sort((a, b) => b.length - a.length)[0];
 }
 
-/** The file behind a file chip of a user message. bb stores an upload under a name of its own, so it goes by the name bb shows. */
-function messageFile(chip: HTMLElement): DragFile | null {
-  const row = chip.closest("[data-timeline-row-id]");
-  const message = row && messageFiles.get(row.getAttribute("data-timeline-row-id")!);
-  if (!message) return null;
-  const names = message.files.map((file) => file.name);
+/** The composer whose box is `form`: bb draws the box right after the row of banners, where the marker is. */
+function composerOf(form: HTMLFormElement): PluginComposerApi | undefined {
+  for (const [marker, composer] of composers) {
+    if (marker.closest("[data-promptbox-shell] > *")?.nextElementSibling?.contains(form)) return composer;
+  }
+}
+
+function draftFiles(form: HTMLFormElement): Attached | undefined {
+  const composer = composerOf(form);
+  if (!composer) return;
+  const { scope, draft } = composer;
+  return { files: draft.attachments, threadId: "threadId" in scope ? scope.threadId : null, projectId: scope.projectId };
+}
+
+/**
+ * The file behind a chip or a preview of an attachment, in a user message or a composer. bb stores an upload under a name
+ * of its own and draws a new one in a composer from memory, so it goes by the name bb shows.
+ */
+function attachedFile(chip: HTMLElement): DragFile | null {
+  const place = chip.closest("form[data-promptbox], [data-timeline-row-id]");
+  if (!place) return null;
+  const attached = place instanceof HTMLFormElement ? draftFiles(place) : messageFiles.get(place.getAttribute("data-timeline-row-id")!);
+  if (!attached) return null;
+  const names = attached.files.map((file) => file.name);
   const name = chipName(chip, names);
   if (name === undefined) return null;
-  // bb draws the chips in the message's order: the k-th chip of a name is the k-th file of that name.
-  const peers = Array.from(row.querySelectorAll("button")).filter((button) => chipName(button, names) === name);
-  const file = message.files.filter((file) => file.name === name)[peers.indexOf(chip as HTMLButtonElement)];
+  // bb draws the chips in the order of the files: the k-th chip of a name is the k-th file of that name.
+  const peers = Array.from(place.querySelectorAll("button")).filter((button) => chipName(button, names) === name);
+  const file = attached.files.filter((file) => file.name === name)[peers.indexOf(chip as HTMLButtonElement)];
   if (file === undefined) return null;
-  return file.path.startsWith("/")
-    ? { path: file.path, name, threadId: message.threadId }
-    : { path: file.path, name, projectId: message.projectId };
+  if (file.path.startsWith("/")) return { path: file.path, name, threadId: attached.threadId };
+  const projectId = file.sourceProjectId ?? attached.projectId;
+  return projectId === null ? null : { path: file.path, name, projectId };
 }
 
 /**
  * The element at `target` that stands for a file, the file, and the image it shows: a link to a local path, an image bb
- * serves from a thread's machine or a project's uploads, or a file chip of a user message.
+ * serves from a thread's machine or a project's uploads, or an attachment of a user message or a composer.
  */
 function fileSource(
   target: EventTarget | null,
@@ -108,7 +134,7 @@ function fileSource(
   const image = element instanceof HTMLImageElement ? element : element.querySelector("img");
   // Images that opt out of dragging use the gesture for something else, such as swiping through a gallery.
   if (image?.getAttribute("draggable") === "false") return null;
-  const file = image ? servedFile(image, threadId) : messageFile(element);
+  const file = attachedFile(element) ?? (image && servedFile(image, threadId));
   return file === null ? null : { element, file, image };
 }
 
@@ -210,8 +236,9 @@ function DragOverlay() {
   useEffect(() => {
     // The file last pressed, and whether the server found it to be a folder.
     let pressed: { path: string; folder: boolean } | null = null;
-    // The drag in flight: the server's answer, which matters only if the drop is not on a composer.
-    let drag: { answer: Promise<unknown>; onComposer: boolean } | null = null;
+    // The drag in flight: the server's answer, which matters only if the drop is not on a composer, and the composer it
+    // started in.
+    let drag: { answer: Promise<unknown>; onComposer: boolean; from: string | undefined } | null = null;
     let hovered: { row: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
     // The drag of files over the window, and whether Escape called it off.
     let over: { canceled: boolean } | null = null;
@@ -256,7 +283,8 @@ function DragOverlay() {
         () => null,
         (error: unknown) => error,
       );
-      drag = { answer, onComposer: false };
+      const form = source.element.closest<HTMLFormElement>("form[data-promptbox]");
+      drag = { answer, onComposer: false, from: form ? composerOf(form)?.key : undefined };
     };
     const refuse = (event: DragEvent) => {
       event.preventDefault();
@@ -302,6 +330,8 @@ function DragOverlay() {
       event.preventDefault();
       event.stopPropagation();
       if (drag !== null) drag.onComposer = true;
+      // Back in the composer it came from, the file is attached already.
+      if (drag?.from !== undefined && drag.from === composerOf(form)?.key) return;
       attach(form, file).catch(showError);
     };
     const onDragEnd = () => {
@@ -334,10 +364,25 @@ function DragOverlay() {
   );
 }
 
+/** Draws nothing: marks where in the page its composer is, once the composer has attachments. */
+function ComposerMarker() {
+  const composer = useComposer();
+  const marker = useRef<HTMLSpanElement>(null);
+  const attached = composer.draft.attachments.length > 0;
+  useEffect(() => {
+    const element = marker.current;
+    if (element === null) return;
+    composers.set(element, composer);
+    return () => void composers.delete(element);
+  }, [composer, attached]);
+  return attached ? <span ref={marker} hidden /> : null;
+}
+
 export default definePluginApp((app) => {
   // The drag pasteboard and the files belong to the Mac that runs the bb server, so remote clients keep bb's behavior.
   if (!["127.0.0.1", "localhost"].includes(window.location.hostname)) return;
   app.slots.experimental_appOverlay({ id: "file-link-drag", component: DragOverlay });
+  app.composer.customize({ id: "attachments", banners: [{ id: "marker", chrome: "bare", component: ComposerMarker }] });
   // Shows nothing: the one place bb hands a plugin the files of a message, while drawing it.
   app.slots.messageAction<string | null>({
     id: "message-files",

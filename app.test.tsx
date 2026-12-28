@@ -3,6 +3,7 @@ import { loadPluginApp, renderSlot, type PluginRpcTestHandlers } from "@get-bb/p
 import { waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ComposerAttachment, PluginComposerScope } from "@get-bb/plugin-sdk/app";
 import type { rpcContract } from "./server";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
@@ -10,6 +11,7 @@ vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 const app = await loadPluginApp(() => import("./app"));
 const overlay = app.appOverlays[0]!;
 const messageFiles = app.messageActions[0]!;
+const marker = app.composerCustomizations[0]!.banners![0]!;
 const folders = ["/Users/me/папка 2/", "/Users/me/папка"];
 const rpc: PluginRpcTestHandlers<typeof rpcContract> = { attachFile: () => null, isFolder: ({ path }) => folders.includes(path) };
 const DRAG_FILE_TYPE = "application/x-bb-ideal-drag-n-drop";
@@ -211,6 +213,55 @@ it("drags the images bb serves and the file chips of user messages", () => {
   expect(chips.map((chip) => chip.name)).toEqual(["image-1.png", "shot.png", "clip.mp4", "Отчёт.xlsx", "Отчёт.xlsx", "a · b.txt", "a", "host.txt", "a b.png"]);
   page.lifecycle.unmount();
   project.lifecycle.unmount();
+});
+
+it("drags the attachments of a composer to other composers", () => {
+  const page = renderSlot(overlay, {}, { rpc });
+  // bb's layout of a composer: a row of banners, which may hold a queued message's editor, then the box.
+  const draw = (id: string, scope: PluginComposerScope, attachments: ComposerAttachment[], queued = "") => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<div data-promptbox-shell><div id="${id}-banners">${queued}</div><div><form data-promptbox id="${id}">
+        ${attachments.map(({ name }) => `<button aria-label="${name}"><img src="blob:http://localhost:3000/${name}"></button><button aria-label="Remove ${name}"></button>`).join("")}
+      </form></div></div>`,
+    );
+    const slot = renderSlot(marker, {}, { composer: { scope, attachments } });
+    document.getElementById(`${id}-banners`)!.append(slot.container);
+    return slot;
+  };
+  const image = (path: string, sourceProjectId?: string) => ({ type: "localImage", path, name: "image.png", sourceProjectId }) as ComposerAttachment;
+  const thread = (threadId: string) => ({ kind: "thread", threadId, projectId: "p1", environmentId: null }) as const;
+  // Pasted screenshots all have the same name.
+  const queued = `<form data-promptbox id="queued"><button aria-label="image.png"><img src="blob:http://localhost:3000/q"></button></form>`;
+  const slots = [
+    draw("a", thread("thr_a"), [image("image-1.png"), image("/tmp/image.png"), image("image-2.png", "p2")], queued),
+    draw("b", thread("thr_b"), [image("image-3.png")]),
+    draw("new", { kind: "new-thread", projectId: null }, [image("image-4.png")]),
+    draw("empty", thread("thr_c"), []),
+  ];
+  const dragged = (form: string) => Array.from(document.querySelectorAll(`#${form} img`)).map((element) => carried(drag(element)));
+  expect(dragged("a")).toEqual([
+    { path: "image-1.png", name: "image.png", projectId: "p1" },
+    { path: "/tmp/image.png", name: "image.png", threadId: "thr_a" },
+    { path: "image-2.png", name: "image.png", projectId: "p2" },
+  ]);
+  expect(dragged("b")).toEqual([{ path: "image-3.png", name: "image.png", projectId: "p1" }]);
+  // No project, no upload; and the editor of a queued message is not the thread's composer.
+  expect(dragged("new")).toEqual([{}]);
+  expect(dragged("queued")).toEqual([{}]);
+  expect(slots.map((slot) => slot.container.childElementCount)).toEqual([1, 1, 1, 0]);
+
+  // A drop on the composer the file came from changes nothing; on another one, it attaches the file.
+  const fetched = vi.fn(async () => ({ ok: false, json: async () => ({ message: "gone" }) }));
+  vi.stubGlobal("fetch", fetched);
+  const data = drag(document.querySelector("#b img")!);
+  expect(fire(document.getElementById("b")!, "drop", data).defaultPrevented).toBe(true);
+  expect(fetched).not.toHaveBeenCalled();
+  drag(document.querySelector("#b img")!);
+  fire(document.getElementById("empty")!, "drop", data);
+  expect(fetched).toHaveBeenCalledWith("/api/v1/projects/p1/attachments/content?path=image-3.png");
+  vi.unstubAllGlobals();
+  for (const slot of [page, ...slots]) slot.lifecycle.unmount();
 });
 
 it("drops a file on a composer as Finder would, so bb uploads it", async () => {
