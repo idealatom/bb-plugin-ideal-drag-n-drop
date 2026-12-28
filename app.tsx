@@ -24,6 +24,9 @@ const DRAG_FILE_TYPE = "application/x-bb-ideal-drag-n-drop";
 /** How long a drag has to rest on a sidebar thread before bb opens it. */
 const SPRING_LOAD_MS = 600;
 
+/** The longer side of the thumbnail a dragged image shows. */
+const THUMBNAIL_PX = 160;
+
 /** bb's own limit on an attachment, 35 MB. */
 const MAX_ATTACHMENT_BYTES = 36_700_160;
 
@@ -85,17 +88,20 @@ function messageFile(chip: HTMLElement): DragFile | null {
 }
 
 /**
- * The element at `target` that stands for a file, and the file: a link to a local path, an image bb serves from a
- * thread's machine or a project's uploads, or a file chip of a user message.
+ * The element at `target` that stands for a file, the file, and the image it shows: a link to a local path, an image bb
+ * serves from a thread's machine or a project's uploads, or a file chip of a user message.
  */
-function fileSource(target: EventTarget | null, focusedThread: string | null): { element: HTMLElement; file: DragFile } | null {
+function fileSource(
+  target: EventTarget | null,
+  focusedThread: string | null,
+): { element: HTMLElement; file: DragFile; image: HTMLImageElement | null } | null {
   if (!(target instanceof Element)) return null;
   // A path belongs to the machine of the thread whose timeline shows it; outside a timeline, of the thread in focus.
   const threadId = rowThread(target) ?? focusedThread;
   const link = target.closest("a");
   if (link) {
     const path = linkPath(link.getAttribute("href") ?? "");
-    return path === null ? null : { element: link, file: { path, threadId } };
+    return path === null ? null : { element: link, file: { path, threadId }, image: null };
   }
   const element = target.closest<HTMLElement>("button") ?? target.closest<HTMLElement>("img");
   if (!element) return null;
@@ -103,7 +109,7 @@ function fileSource(target: EventTarget | null, focusedThread: string | null): {
   // Images that opt out of dragging use the gesture for something else, such as swiping through a gallery.
   if (image?.getAttribute("draggable") === "false") return null;
   const file = image ? servedFile(image, threadId) : messageFile(element);
-  return file === null ? null : { element, file };
+  return file === null ? null : { element, file, image };
 }
 
 function sidebarThread(target: EventTarget | null): { row: HTMLElement; threadId: string } | null {
@@ -143,22 +149,46 @@ async function attach(form: HTMLFormElement, dragged: string) {
 }
 
 /**
- * Shows the drag as a chip with the file's icon and name, in bb's colors and font, instead of Chromium's picture of the
- * link or button. Chromium draws the chip from the page as the drag starts, so it stays there, off screen, until then.
+ * Shows the drag as `element` instead of Chromium's picture of the link or button. Chromium draws the element from the
+ * page as the drag starts, so it stays there, off screen, until then.
  */
-function showChip(dataTransfer: DataTransfer, name: string, icon: Node) {
+function showDrag(dataTransfer: DataTransfer, element: HTMLElement) {
+  element.style.position = "fixed";
+  element.style.top = "0";
+  element.style.left = "-10000px";
+  document.body.append(element);
+  // The mouse holds a chip by its icon, and a thumbnail near its corner.
+  dataTransfer.setDragImage(element, 18, Math.min(18, element.offsetHeight / 2));
+  setTimeout(() => element.remove());
+}
+
+/** A chip with the file's icon and name, in bb's colors and font. */
+function fileChip(name: string, icon: Node) {
   const chip = document.createElement("div");
-  chip.style.cssText = `position: fixed; top: 0; left: -10000px; display: flex; align-items: center; gap: 6px;
-    max-width: 320px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 9999px;
+  chip.style.cssText = `display: flex; align-items: center; gap: 6px; max-width: 320px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 9999px;
     background: var(--popover); color: var(--popover-foreground); font: 500 var(--text-sm) / 1.25 var(--font-sans);`;
   const label = document.createElement("span");
   label.style.cssText = "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;";
   label.textContent = name;
   chip.append(icon, label);
-  document.body.append(chip);
-  // The mouse holds the chip by its icon.
-  dataTransfer.setDragImage(chip, 18, chip.offsetHeight / 2);
-  setTimeout(() => chip.remove());
+  return chip;
+}
+
+/** A small copy of a loaded `image`. A canvas has it at once, where a second `img` would load it again. */
+function thumbnail(image: HTMLImageElement) {
+  const { naturalWidth, naturalHeight } = image;
+  const scale = Math.min(1, THUMBNAIL_PX / Math.max(naturalWidth, naturalHeight));
+  const width = Math.max(1, Math.round(naturalWidth * scale));
+  const height = Math.max(1, Math.round(naturalHeight * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width * window.devicePixelRatio;
+  canvas.height = height * window.devicePixelRatio;
+  canvas.style.cssText = `box-sizing: content-box; width: ${width}px; height: ${height}px;
+    border: 1px solid var(--border); border-radius: 8px;`;
+  const context = canvas.getContext("2d")!;
+  context.imageSmoothingQuality = "high";
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas;
 }
 
 function showError(error: unknown) {
@@ -167,7 +197,7 @@ function showError(error: unknown) {
 }
 
 /**
- * Drags a file as its path, shown as a chip; the server swaps that text for the file while the drag is in flight. Dropped
+ * Drags a file as its path, shown as a thumbnail or a chip; the server swaps that text for the file while the drag is in flight. Dropped
  * on a composer, the file is attached. Lights up the sidebar thread under a drag of files, and opens it once the drag
  * rests there. Renders only the hidden icons the chips copy.
  */
@@ -209,15 +239,19 @@ function DragOverlay() {
       }
     };
     const onDragStart = (event: DragEvent) => {
-      const file = fileSource(event.target, focusedThread.current)?.file;
-      if (file === undefined || event.dataTransfer === null) return;
+      const source = fileSource(event.target, focusedThread.current);
+      if (source === null || event.dataTransfer === null) return;
+      const { file, image } = source;
       event.stopPropagation();
       event.dataTransfer.clearData();
       event.dataTransfer.setData("text/plain", file.path);
       event.dataTransfer.setData(DRAG_FILE_TYPE, JSON.stringify(file));
       event.dataTransfer.effectAllowed = "copy";
       const folder = pressed?.path === file.path && pressed.folder;
-      showChip(event.dataTransfer, file.name ?? baseName(file.path), icons.current!.children[folder ? 1 : 0]!.cloneNode(true));
+      const icon = icons.current!.children[folder ? 1 : 0]!;
+      // An image has no size until it loads, and none if it is broken.
+      const loaded = image !== null && image.naturalWidth > 0;
+      showDrag(event.dataTransfer, loaded ? thumbnail(image) : fileChip(file.name ?? baseName(file.path), icon.cloneNode(true)));
       const answer = rpc.call("attachFile", file).then(
         () => null,
         (error: unknown) => error,
@@ -291,7 +325,7 @@ function DragOverlay() {
       leaveThread();
     };
   }, [rpc, navigate]);
-  // bb's icons for the drag's chip, which `showChip` builds outside React the moment the drag starts.
+  // bb's icons for the drag's chip, which `fileChip` builds outside React the moment the drag starts.
   return (
     <div ref={icons} hidden>
       <Icon name="File" className="size-4 shrink-0 text-muted-foreground" aria-hidden />

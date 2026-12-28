@@ -17,9 +17,13 @@ const DRAG_FILE_TYPE = "application/x-bb-ideal-drag-n-drop";
 /** The chips the drags showed, as Chromium saw them when each drag started. */
 const chips: { name: string; icon: string | null; onPage: boolean; x: number }[] = [];
 
+/** The thumbnails the drags of images showed. */
+const thumbnails: { style: CSSStyleDeclaration; onPage: boolean }[] = [];
+
 afterEach(() => {
   document.body.innerHTML = "";
   chips.length = 0;
+  thumbnails.length = 0;
   vi.useRealTimers();
   vi.mocked(toast.error).mockClear();
 });
@@ -34,6 +38,7 @@ function fire(target: Element, type: string, data = new Map<string, string>(), f
     setData: (format: string, value: string) => data.set(format, value),
     getData: (format: string) => data.get(format) ?? "",
     setDragImage: (chip: Element, x: number) => {
+      if (chip instanceof HTMLCanvasElement) return void thumbnails.push({ style: chip.style, onPage: chip.isConnected });
       const icon = chip.firstElementChild!.getAttribute("data-icon");
       chips.push({ name: chip.lastElementChild!.textContent!, icon, onPage: chip.isConnected, x });
     },
@@ -125,6 +130,30 @@ it("shows the drag as a chip with the file's icon and name", async () => {
   expect(onPage()).toBe(1);
   await settled();
   expect(onPage()).toBe(0);
+  slot.lifecycle.unmount();
+});
+
+it("shows the drag of an image as its thumbnail", () => {
+  const slot = renderSlot(overlay, {}, { rpc });
+  const drawImage = vi.fn();
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as never);
+  const sizes = { wide: [1600, 800], tall: [100, 3200], small: [40, 30], loading: [0, 0] };
+  for (const [id, [width, height]] of Object.entries(sizes)) {
+    document.body.insertAdjacentHTML("beforeend", `<button><img id="${id}" src="/api/v1/threads/thr_1/host-files/tmp/${id}.png"></button>`);
+    const image = document.getElementById(id)!;
+    Object.defineProperties(image, { naturalWidth: { value: width }, naturalHeight: { value: height } });
+    expect(carried(drag(image))).toEqual({ path: `/tmp/${id}.png`, threadId: "thr_1" });
+  }
+  // It fits the box in its own proportions, and a small image keeps its size.
+  expect(thumbnails.map(({ style, onPage }) => [style.width, style.height, onPage])).toEqual([
+    ["160px", "80px", true],
+    ["5px", "160px", true],
+    ["40px", "30px", true],
+  ]);
+  expect(drawImage.mock.calls.map(([image]) => image.id)).toEqual(["wide", "tall", "small"]);
+  // An image that has not loaded has nothing to show yet.
+  expect(chips.map((chip) => chip.name)).toEqual(["loading.png"]);
+  getContext.mockRestore();
   slot.lifecycle.unmount();
 });
 
