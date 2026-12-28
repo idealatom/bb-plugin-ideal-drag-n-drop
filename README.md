@@ -19,6 +19,7 @@ Nothing to configure.
   file, under the name bb shows.
 - Drop it on a bb composer to attach it. Hold the drag over a thread in the sidebar to open it, then drop on its composer.
   Files from Finder work the same way.
+- The composer under the drag lights up and says "Attach file", the way bb does for a dragged thread.
 - Drag an image you attached to one composer into another thread the same way.
 - While you drag, a thumbnail of the image follows the mouse; for other files, a chip with the file's icon and name.
 

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-ideal-drag-n-drop",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "keywords": [
     "bb-plugin",
     "drag-and-drop",
@@ -35,6 +35,7 @@
     "screenshots": [
       "./screenshots/drag-between-threads.webp",
       "./screenshots/drag-over-thread.webp",
+      "./screenshots/drag-over-composer.webp",
       "./screenshots/dropped-on-composer.webp"
     ]
   },
