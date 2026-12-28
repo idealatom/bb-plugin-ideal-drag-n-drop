@@ -183,6 +183,8 @@ function DragOverlay() {
     // The drag in flight: the server's answer, which matters only if the drop is not on a composer.
     let drag: { answer: Promise<unknown>; onComposer: boolean } | null = null;
     let hovered: { row: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
+    // The drag of files over the window, and whether Escape called it off.
+    let over: { canceled: boolean } | null = null;
     const leaveThread = () => {
       if (hovered === null) return;
       clearTimeout(hovered.timer);
@@ -222,20 +224,43 @@ function DragOverlay() {
       );
       drag = { answer, onComposer: false };
     };
+    const refuse = (event: DragEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer !== null) event.dataTransfer.dropEffect = "none";
+    };
     const onDragOver = (event: DragEvent) => {
+      const types = event.dataTransfer?.types ?? [];
+      const files = types.includes(DRAG_FILE_TYPE) || types.includes("Files");
+      if (files) over ??= { canceled: false };
+      if (over?.canceled) return refuse(event);
       const thread = sidebarThread(event.target);
       if (thread?.row === hovered?.row) return;
       leaveThread();
-      const types = event.dataTransfer?.types ?? [];
-      if (thread === null || !(types.includes(DRAG_FILE_TYPE) || types.includes("Files"))) return;
+      if (thread === null || !files) return;
       // bb's hover color, which a drag does not trigger.
       thread.row.style.backgroundColor = "var(--sidebar-accent)";
       hovered = { row: thread.row, timer: setTimeout(() => navigate.toThread(thread.threadId), SPRING_LOAD_MS) };
     };
-    // A null relatedTarget means the drag left the window.
-    const onDragLeave = (event: DragEvent) => event.relatedTarget === null && leaveThread();
-    const onDrop = (event: DragEvent) => {
+    const endOver = () => {
       leaveThread();
+      over = null;
+    };
+    // macOS gives Escape to the app the drag started in, which ends the drag. Once bb becomes the active app mid-drag,
+    // Escape comes here instead, and only that other app can end the drag: until it leaves, bb stops reacting to it.
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || over === null) return;
+      event.preventDefault();
+      event.stopPropagation();
+      over.canceled = true;
+      leaveThread();
+    };
+    // A null relatedTarget means the drag left the window.
+    const onDragLeave = (event: DragEvent) => event.relatedTarget === null && endOver();
+    const onDrop = (event: DragEvent) => {
+      const canceled = over?.canceled;
+      endOver();
+      if (canceled) return refuse(event);
       const form = event.target instanceof Element ? event.target.closest<HTMLFormElement>("form[data-promptbox]") : null;
       const file = event.dataTransfer?.getData(DRAG_FILE_TYPE);
       if (!form || !file) return;
@@ -246,7 +271,7 @@ function DragOverlay() {
       attach(form, file).catch(showError);
     };
     const onDragEnd = () => {
-      leaveThread();
+      endOver();
       const ended = drag;
       drag = null;
       if (ended !== null && !ended.onComposer) void ended.answer.then((error) => error !== null && showError(error));
@@ -256,6 +281,7 @@ function DragOverlay() {
     const options = { capture: true, signal: listening.signal };
     window.addEventListener("pointerdown", onPointerDown, options);
     window.addEventListener("dragstart", onDragStart, options);
+    window.addEventListener("keydown", onKeyDown, options);
     window.addEventListener("dragover", onDragOver, options);
     window.addEventListener("dragleave", onDragLeave, options);
     window.addEventListener("drop", onDrop, options);

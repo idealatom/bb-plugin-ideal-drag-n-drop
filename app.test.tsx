@@ -317,3 +317,47 @@ it("lights up the sidebar thread under a drag of files and opens it once the dra
   expect(slot.inspection.navigateCalls).toHaveLength(1);
   slot.lifecycle.unmount();
 });
+
+it("calls off a drag from another app on Escape until the drag leaves the window", () => {
+  vi.useFakeTimers();
+  const slot = renderSlot(overlay, {}, { rpc });
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<div data-sidebar-rename-row id="row"><a data-sidebar-thread-id="thr_a"></a><span id="title">title</span></div>
+    <form data-promptbox id="composer"></form>`,
+  );
+  const element = (id: string) => document.getElementById(id)!;
+  // What reaches bb behind the plugin.
+  const reached: string[] = [];
+  for (const type of ["keydown", "dragover", "drop"]) document.body.addEventListener(type, () => reached.push(type));
+  const files = () => new Map([["Files", ""]]);
+  const escape = () => element("composer").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+
+  // Without a drag over the window, Escape is bb's.
+  escape();
+  expect(reached).toEqual(["keydown"]);
+
+  fire(element("title"), "dragover", files());
+  expect(element("row").style.backgroundColor).not.toBe("");
+  reached.length = 0;
+  escape();
+  expect(element("row").style.backgroundColor).toBe("");
+  // macOS keeps reporting the drag: it neither lights up nor opens the thread, and bb does not take it.
+  expect(fire(element("title"), "dragover", files()).defaultPrevented).toBe(true);
+  expect(fire(element("composer"), "dragover", files()).dataTransfer).toHaveProperty("dropEffect", "none");
+  vi.advanceTimersByTime(1000);
+  expect(element("row").style.backgroundColor).toBe("");
+  expect(slot.inspection.navigateCalls).toEqual([]);
+  expect(fire(element("composer"), "drop", files()).defaultPrevented).toBe(true);
+  expect(reached).toEqual([]);
+
+  // The next drag works again, after a drop and after leaving the window.
+  fire(element("composer"), "dragover", files());
+  escape();
+  fire(element("composer"), "dragleave", undefined, { relatedTarget: null });
+  fire(element("title"), "dragover", files());
+  vi.advanceTimersByTime(600);
+  expect(slot.inspection.navigateCalls).toEqual([{ method: "toThread", threadId: "thr_a" }]);
+  expect(reached).toEqual(["dragover", "dragover"]);
+  slot.lifecycle.unmount();
+});
