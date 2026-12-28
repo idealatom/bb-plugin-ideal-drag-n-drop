@@ -85,6 +85,11 @@ function composerOf(form: HTMLFormElement): PluginComposerApi | undefined {
   }
 }
 
+/** The box of the composer at `target`, which is where bb takes a drop of files. */
+function composerForm(target: EventTarget | null) {
+  return target instanceof Element ? target.closest<HTMLFormElement>("form[data-promptbox]") : null;
+}
+
 function draftFiles(form: HTMLFormElement): Attached | undefined {
   const composer = composerOf(form);
   if (!composer) return;
@@ -217,6 +222,16 @@ function thumbnail(image: HTMLImageElement) {
   return canvas;
 }
 
+/** The plate that covers a composer while a drag of files is over it, as bb covers one under a dragged thread. */
+function composerPlate() {
+  const plate = document.createElement("div");
+  plate.style.cssText = `position: fixed; z-index: 90; pointer-events: none; box-sizing: border-box;
+    display: flex; align-items: center; justify-content: center; border-radius: 12px;
+    border: 2px solid color-mix(in oklab, var(--primary) 55%, transparent); background: color-mix(in oklab, var(--primary) 12%, transparent);
+    color: var(--primary); font: 600 12px var(--font-sans); transition: 90ms ease-out;`;
+  return plate;
+}
+
 function showError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   toast.error(message, { id: message });
@@ -224,8 +239,8 @@ function showError(error: unknown) {
 
 /**
  * Drags a file as its path, shown as a thumbnail or a chip; the server swaps that text for the file while the drag is in flight. Dropped
- * on a composer, the file is attached. Lights up the sidebar thread under a drag of files, and opens it once the drag
- * rests there. Renders only the hidden icons the chips copy.
+ * on a composer, the file is attached. Covers the composer under a drag of files with a plate that says so. Lights up the
+ * sidebar thread under such a drag, and opens it once the drag rests there. Renders only the hidden icons the chips copy.
  */
 function DragOverlay() {
   const rpc = useRpc<typeof rpcContract>();
@@ -236,10 +251,11 @@ function DragOverlay() {
   useEffect(() => {
     // The file last pressed, and whether the server found it to be a folder.
     let pressed: { path: string; folder: boolean } | null = null;
-    // The drag in flight: the server's answer, which matters only if the drop is not on a composer, and the composer it
-    // started in.
-    let drag: { answer: Promise<unknown>; onComposer: boolean; from: string | undefined } | null = null;
+    // The drag in flight: the server's answer, which matters only if the drop is not on a composer, the composer it
+    // started in, and whether it carries a folder.
+    let drag: { answer: Promise<unknown>; onComposer: boolean; from: string | undefined; folder: boolean } | null = null;
     let hovered: { row: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null;
+    let plate: HTMLElement | null = null;
     // The drag of files over the window, and whether Escape called it off.
     let over: { canceled: boolean } | null = null;
     const leaveThread = () => {
@@ -247,6 +263,21 @@ function DragOverlay() {
       clearTimeout(hovered.timer);
       hovered.row.style.backgroundColor = "";
       hovered = null;
+    };
+    const leaveComposer = () => {
+      plate?.remove();
+      plate = null;
+    };
+    const startedIn = (form: HTMLFormElement) => drag?.from !== undefined && drag.from === composerOf(form)?.key;
+    const overComposer = (form: HTMLFormElement, items: DataTransferItemList) => {
+      const entered = plate === null;
+      plate ??= document.body.appendChild(composerPlate());
+      // The composer may move or grow under the drag.
+      const { left, top, width, height } = form.getBoundingClientRect();
+      Object.assign(plate.style, { left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
+      const count = Array.from(items).filter((item) => item.kind === "file").length;
+      plate.textContent = count > 1 ? `Attach ${count} files` : "Attach file";
+      if (entered) plate.animate({ opacity: [0, 1], transform: ["scale(1.03)", "none"] }, { duration: 120, easing: "ease-out" });
     };
 
     // Buttons, such as bb's attachment chips and Image Preview's tiles, drag only once marked draggable.
@@ -283,8 +314,8 @@ function DragOverlay() {
         () => null,
         (error: unknown) => error,
       );
-      const form = source.element.closest<HTMLFormElement>("form[data-promptbox]");
-      drag = { answer, onComposer: false, from: form ? composerOf(form)?.key : undefined };
+      const form = composerForm(source.element);
+      drag = { answer, onComposer: false, from: form ? composerOf(form)?.key : undefined, folder };
     };
     const refuse = (event: DragEvent) => {
       event.preventDefault();
@@ -296,6 +327,10 @@ function DragOverlay() {
       const files = types.includes(DRAG_FILE_TYPE) || types.includes("Files");
       if (files) over ??= { canceled: false };
       if (over?.canceled) return refuse(event);
+      const form = composerForm(event.target);
+      // bb attaches no folders, and a file is attached already in the composer it came from.
+      if (form !== null && files && !drag?.folder && !startedIn(form)) overComposer(form, event.dataTransfer!.items);
+      else leaveComposer();
       const thread = sidebarThread(event.target);
       if (thread?.row === hovered?.row) return;
       leaveThread();
@@ -306,6 +341,7 @@ function DragOverlay() {
     };
     const endOver = () => {
       leaveThread();
+      leaveComposer();
       over = null;
     };
     // macOS gives Escape to the app the drag started in, which ends the drag. Once bb becomes the active app mid-drag,
@@ -316,6 +352,7 @@ function DragOverlay() {
       event.stopPropagation();
       over.canceled = true;
       leaveThread();
+      leaveComposer();
     };
     // A null relatedTarget means the drag left the window.
     const onDragLeave = (event: DragEvent) => event.relatedTarget === null && endOver();
@@ -323,7 +360,7 @@ function DragOverlay() {
       const canceled = over?.canceled;
       endOver();
       if (canceled) return refuse(event);
-      const form = event.target instanceof Element ? event.target.closest<HTMLFormElement>("form[data-promptbox]") : null;
+      const form = composerForm(event.target);
       const file = event.dataTransfer?.getData(DRAG_FILE_TYPE);
       if (!form || !file) return;
       // The path never reaches bb's editor, which would insert it as text.
@@ -331,7 +368,7 @@ function DragOverlay() {
       event.stopPropagation();
       if (drag !== null) drag.onComposer = true;
       // Back in the composer it came from, the file is attached already.
-      if (drag?.from !== undefined && drag.from === composerOf(form)?.key) return;
+      if (startedIn(form)) return;
       attach(form, file).catch(showError);
     };
     const onDragEnd = () => {
@@ -353,6 +390,7 @@ function DragOverlay() {
     return () => {
       listening.abort();
       leaveThread();
+      leaveComposer();
     };
   }, [rpc, navigate]);
   // bb's icons for the drag's chip, which `fileChip` builds outside React the moment the drag starts.

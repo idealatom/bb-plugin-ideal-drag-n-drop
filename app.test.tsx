@@ -22,8 +22,16 @@ const chips: { name: string; icon: string | null; onPage: boolean; x: number }[]
 /** The thumbnails the drags of images showed. */
 const thumbnails: { style: CSSStyleDeclaration; onPage: boolean }[] = [];
 
+// jsdom has no animations.
+const animate = vi.fn();
+Element.prototype.animate = animate;
+
+/** What the plate over a composer says; null without one. */
+const plate = () => Array.from(document.body.children).find((element) => element.textContent!.startsWith("Attach"))?.textContent ?? null;
+
 afterEach(() => {
   document.body.innerHTML = "";
+  animate.mockClear();
   chips.length = 0;
   thumbnails.length = 0;
   vi.useRealTimers();
@@ -39,6 +47,11 @@ function fire(target: Element, type: string, data = new Map<string, string>(), f
     clearData: () => data.clear(),
     setData: (format: string, value: string) => data.set(format, value),
     getData: (format: string) => data.get(format) ?? "",
+    /** Under "Files", the map holds how many there are. */
+    get items() {
+      const files = Array.from({ length: Number(data.get("Files") ?? 0) }, () => ({ kind: "file" }));
+      return [...files, ...Array.from(data.keys(), () => ({ kind: "string" }))];
+    },
     setDragImage: (chip: Element, x: number) => {
       if (chip instanceof HTMLCanvasElement) return void thumbnails.push({ style: chip.style, onPage: chip.isConnected });
       const icon = chip.firstElementChild!.getAttribute("data-icon");
@@ -255,6 +268,10 @@ it("drags the attachments of a composer to other composers", () => {
   const fetched = vi.fn(async () => ({ ok: false, json: async () => ({ message: "gone" }) }));
   vi.stubGlobal("fetch", fetched);
   const data = drag(document.querySelector("#b img")!);
+  fire(document.getElementById("b")!, "dragover", data);
+  expect(plate()).toBeNull();
+  fire(document.getElementById("a")!, "dragover", data);
+  expect(plate()).toBe("Attach file");
   expect(fire(document.getElementById("b")!, "drop", data).defaultPrevented).toBe(true);
   expect(fetched).not.toHaveBeenCalled();
   drag(document.querySelector("#b img")!);
@@ -356,6 +373,50 @@ it("drops a file on a composer as Finder would, so bb uploads it", async () => {
   vi.unstubAllGlobals();
 });
 
+it("covers the composer under a drag of files with a plate", async () => {
+  const slot = renderSlot(overlay, {}, { rpc });
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<form data-promptbox id="composer"><div id="editor"></div></form><form data-promptbox id="other"></form><div id="chat"></div>`,
+  );
+  const element = (id: string) => document.getElementById(id)!;
+  const over = (id: string, data: Map<string, string>) => {
+    fire(element(id), "dragover", data);
+    return plate();
+  };
+  const files = (count: number) => new Map([["Files", String(count)]]);
+
+  // The plate comes in once, moves on to the next composer, and leaves with the drag.
+  expect(over("editor", files(1))).toBe("Attach file");
+  expect(over("composer", files(3))).toBe("Attach 3 files");
+  expect(over("other", files(3))).toBe("Attach 3 files");
+  expect(animate).toHaveBeenCalledTimes(1);
+  expect(over("chat", files(3))).toBeNull();
+  over("composer", files(1));
+  fire(element("composer"), "dragleave", undefined, { relatedTarget: null });
+  expect(plate()).toBeNull();
+  over("composer", files(1));
+  fire(element("composer"), "drop", files(1));
+  expect(plate()).toBeNull();
+
+  // Dragged text is not a file, and a folder does not attach.
+  expect(over("composer", new Map([["text/plain", "text"]]))).toBeNull();
+  expect(over("composer", dragLink("file:///Users/me/a.md"))).toBe("Attach file");
+  const link = document.createElement("a");
+  link.href = "/Users/me/папка";
+  document.body.append(link);
+  fire(link, "pointerdown");
+  // The server's answer that it is a folder.
+  await new Promise((resolve) => setTimeout(resolve));
+  const folder = new Map<string, string>();
+  fire(link, "dragstart", folder);
+  expect(over("composer", folder)).toBeNull();
+
+  over("composer", files(1));
+  slot.lifecycle.unmount();
+  expect(plate()).toBeNull();
+});
+
 it("lights up the sidebar thread under a drag of files and opens it once the drag rests there", () => {
   vi.useFakeTimers();
   const slot = renderSlot(overlay, {}, { rpc });
@@ -433,7 +494,11 @@ it("calls off a drag from another app on Escape until the drag leaves the window
 
   // The next drag works again, after a drop and after leaving the window.
   fire(element("composer"), "dragover", files());
+  expect(plate()).toBe("Attach file");
   escape();
+  expect(plate()).toBeNull();
+  fire(element("composer"), "dragover", files());
+  expect(plate()).toBeNull();
   fire(element("composer"), "dragleave", undefined, { relatedTarget: null });
   fire(element("title"), "dragover", files());
   vi.advanceTimersByTime(600);
