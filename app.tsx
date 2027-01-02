@@ -16,9 +16,10 @@ import type { DragFile, rpcContract } from "./server";
 /** Absolute paths that bb links as they are. No bb route starts like this. */
 const BARE_PATH = /^\/(Users|Volumes|Applications|Library|opt|private|tmp|var)\//;
 
-/** bb's routes for a file on a thread's machine, which bb and plugins such as Image Preview draw images from, and for an upload. */
-const HOST_FILE_ROUTE = /^\/api\/v1\/threads\/([^/]+)\/host-files(\/.+)$/;
-const UPLOAD_ROUTE = /^\/api\/v1\/projects\/([^/]+)\/attachments\/content$/;
+/** bb serves files by host, by thread, or as an upload to a project. */
+const HOST_FILE_ROUTE = /^\/api\/v1\/hosts\/([\w-]+)\/files(\/.+)$/;
+const THREAD_FILE_ROUTE = /^\/api\/v1\/threads\/([\w-]+)\/host-files(\/.+)$/;
+const UPLOAD_ROUTE = /^\/api\/v1\/projects\/([\w-]+)\/attachments\/content$/;
 
 /** The drag's file, for drops inside bb. */
 const DRAG_FILE_TYPE = "application/x-bb-ideal-drag-n-drop";
@@ -43,30 +44,30 @@ const composers = new Map<Element, PluginComposerApi>();
 
 const baseName = (path: string) => path.split("/").filter(Boolean).pop() ?? path;
 
-/** bb links files as `file:///path/name.ext`, and folders and names without an extension as the bare path. */
-function linkPath(href: string): string | null {
-  if (!href.startsWith("file:///") && !BARE_PATH.test(href)) return null;
-  return decodeURIComponent(new URL(href, "file:///").pathname);
-}
-
 /** The thread whose timeline shows `element`: bb's row ids start with it. */
 function rowThread(element: Element): string | null {
   return element.closest("[data-timeline-row-id]")?.getAttribute("data-timeline-row-id")?.split(":")[0] ?? null;
 }
 
-/**
- * The file an image is drawn from, when bb serves it from a thread's machine or from a project's uploads. bb draws an
- * image attached by absolute path through the uploads route too; that file is on `threadId`'s machine.
- */
-function servedFile(image: HTMLImageElement, threadId: string | null): DragFile | null {
-  const url = new URL(image.src, window.location.href);
-  if (url.origin !== window.location.origin) return null;
-  const host = HOST_FILE_ROUTE.exec(url.pathname);
-  if (host) return { path: decodeURIComponent(host[2]!), threadId: decodeURIComponent(host[1]!) };
-  const upload = UPLOAD_ROUTE.exec(url.pathname);
-  const path = url.searchParams.get("path");
-  if (!upload || !path) return null;
-  return path.startsWith("/") ? { path, threadId } : { path, projectId: decodeURIComponent(upload[1]!) };
+/** Links and images use the same file URLs. Only unqualified local paths belong to the surrounding thread. */
+function fileFromUrl(href: string, threadId: string | null): DragFile | null {
+  try {
+    const url = new URL(href, window.location.href);
+    if (href.startsWith("file:///") || BARE_PATH.test(href)) return { path: decodeURIComponent(url.pathname), threadId };
+    if (url.origin !== window.location.origin) return null;
+    const host = HOST_FILE_ROUTE.exec(url.pathname);
+    if (host) return { path: decodeURIComponent(host[2]!), hostId: host[1]! };
+    const thread = THREAD_FILE_ROUTE.exec(url.pathname);
+    if (thread) return { path: decodeURIComponent(thread[2]!), threadId: thread[1]! };
+    const upload = UPLOAD_ROUTE.exec(url.pathname);
+    const path = url.searchParams.get("path");
+    if (!upload || !path) return null;
+    // bb also uses the uploads route for absolute paths on the thread's machine.
+    return path.startsWith("/") ? { path, threadId } : { path, projectId: upload[1]! };
+  } catch {
+    // Leave malformed links, including invalid percent escapes, to the browser.
+    return null;
+  }
 }
 
 /**
@@ -131,15 +132,15 @@ function fileSource(
   const threadId = rowThread(target) ?? focusedThread;
   const link = target.closest("a");
   if (link) {
-    const path = linkPath(link.getAttribute("href") ?? "");
-    return path === null ? null : { element: link, file: { path, threadId }, image: null };
+    const file = fileFromUrl(link.getAttribute("href") ?? "", threadId);
+    return file === null ? null : { element: link, file, image: null };
   }
   const element = target.closest<HTMLElement>("button") ?? target.closest<HTMLElement>("img");
   if (!element) return null;
   const image = element instanceof HTMLImageElement ? element : element.querySelector("img");
   // Images that opt out of dragging use the gesture for something else, such as swiping through a gallery.
   if (image?.getAttribute("draggable") === "false") return null;
-  const file = attachedFile(element) ?? (image && servedFile(image, threadId));
+  const file = attachedFile(element) ?? (image && fileFromUrl(image.src, threadId));
   return file === null ? null : { element, file, image };
 }
 
@@ -156,8 +157,10 @@ function fileUrl(file: DragFile) {
   if ("projectId" in file) {
     return `/api/v1/projects/${encodeURIComponent(file.projectId)}/attachments/content?path=${encodeURIComponent(file.path)}`;
   }
+  const path = file.path.split("/").map(encodeURIComponent).join("/");
+  if ("hostId" in file) return `/api/v1/hosts/${encodeURIComponent(file.hostId)}/files${path}`;
   if (file.threadId === null) throw new Error(`Open the thread with ${baseName(file.path)} to attach it`);
-  return `/api/v1/threads/${encodeURIComponent(file.threadId)}/host-files${file.path.split("/").map(encodeURIComponent).join("/")}`;
+  return `/api/v1/threads/${encodeURIComponent(file.threadId)}/host-files${path}`;
 }
 
 /** Drops the dragged file on the composer `form` as Finder would: bb's own drop handling uploads and attaches it. */

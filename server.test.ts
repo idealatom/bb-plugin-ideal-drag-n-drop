@@ -51,6 +51,17 @@ it("puts an upload on the drag under its original name, and a file of a thread o
   expect(files).toEqual(Array(3).fill(["--", dataDir, dataDir]));
 });
 
+it("puts a direct host link on the Mac drag only for the local machine", async () => {
+  vi.mocked(execFile).mockClear();
+  const path = join(dataDir, "attachments", "p1", "---1-x.xlsx");
+  const local = dragFile.parse({ path, hostId: "host_mac" });
+  const remote = dragFile.parse({ path, hostId: "host_vm" });
+  await harness.callRpc("attachFile", local);
+  await expect(harness.callRpc("attachFile", remote)).rejects.toThrow("on another machine");
+  await expect(harness.callRpc("isFolder", remote)).rejects.toThrow("on another machine");
+  expect(dragged()).toEqual([["--", path, path]]);
+});
+
 it("refuses a path outside the project's uploads, a file on another machine, and a missing file", async () => {
   vi.mocked(execFile).mockClear();
   await expect(harness.callRpc("attachFile", { path: "../p2/secret", projectId: "p1" })).rejects.toThrow("Not an upload");

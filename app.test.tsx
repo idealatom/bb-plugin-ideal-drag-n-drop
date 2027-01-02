@@ -114,6 +114,27 @@ it("drags the file or folder behind a chat link and leaves other links alone", (
   slot.lifecycle.unmount();
 });
 
+it("drags links and images from side panels using the machine in the URL, even with another thread focused", () => {
+  const slot = renderSlot(overlay, {}, { rpc, context: { threadId: "thr_other" } });
+  const url = "/api/v1/hosts/host_mac/files/Users/me/July%20%231%25";
+  document.body.insertAdjacentHTML(
+    "beforeend",
+    `<aside>
+      <a href="${url}.pdf?download=1"><span id="size">3 KB</span></a>
+      <button><img id="preview" src="${url}.png?v=123"></button>
+    </aside>`,
+  );
+  expect(carried(drag(document.getElementById("size")!))).toEqual({ path: "/Users/me/July #1%.pdf", hostId: "host_mac" });
+  expect(carried(drag(document.getElementById("preview")!))).toEqual({ path: "/Users/me/July #1%.png", hostId: "host_mac" });
+  expect(carried(dragLink("/api/v1/threads/thr_doc/host-files/tmp/report.pdf#L2"))).toEqual({ path: "/tmp/report.pdf", threadId: "thr_doc" });
+  expect(carried(dragLink("/api/v1/projects/p1/attachments/content?path=notes.txt"))).toEqual({ path: "notes.txt", projectId: "p1" });
+  for (const href of [`https://example.com${url}.pdf`, "/api/v1/hosts/host_mac/files/", "/api/v1/hosts/host_mac/files/bad%ZZ"]) {
+    expect(carried(dragLink(href))).toEqual({ "text/uri-list": href });
+  }
+  expect(slot.inspection.rpcCalls.filter(({ method }) => method === "attachFile")).toHaveLength(4);
+  slot.lifecycle.unmount();
+});
+
 it("shows the drag as a chip with the file's icon and name", async () => {
   const slot = renderSlot(overlay, {}, { rpc, context: { threadId: "thr_1" } });
   // bb links a path in inline code once it finds the file there; a folder's link has no trailing slash.
@@ -285,6 +306,7 @@ it("drops a file on a composer as Finder would, so bb uploads it", async () => {
   const responses: Record<string, { status: number; body: string; type?: string; length?: number }> = {
     "/api/v1/threads/thr_1/host-files/Users/me/%D1%81%D0%BD%D0%B8%D0%BC%D0%BE%D0%BA.png": { status: 200, body: "png", type: "image/png" },
     "/api/v1/projects/p1/attachments/content?path=---1-x.xlsx": { status: 200, body: "sheet", type: "application/xlsx" },
+    "/api/v1/hosts/host_mac/files/tmp/a%20%23b.pdf": { status: 200, body: "pdf!", type: "application/pdf" },
     "/api/v1/threads/thr_1/host-files/Users/me/docs": { status: 400, body: "Path is not a regular file" },
     "/api/v1/threads/thr_1/host-files/Users/me/movie.mov": { status: 200, body: "", length: 36_700_161 },
   };
@@ -347,10 +369,12 @@ it("drops a file on a composer as Finder would, so bb uploads it", async () => {
   // The drag ends on the composer: the server's refusal to put the image on it is no news.
   fire(Array.from(document.querySelectorAll("a")).pop()!, "dragend");
   expect(dropOn("editor", drag(element("chip").firstElementChild!))).toBe(true);
-  await waitFor(() => expect(dropped).toHaveLength(2));
+  expect(dropOn("editor", dragLink("/api/v1/hosts/host_mac/files/tmp/a%20%23b.pdf?v=2"))).toBe(true);
+  await waitFor(() => expect(dropped).toHaveLength(3));
   expect(dropped).toEqual([
     { name: "снимок.png", type: "image/png", size: 3 },
     { name: "Отчёт.xlsx", type: "application/xlsx", size: 5 },
+    { name: "a #b.pdf", type: "application/pdf", size: 4 },
   ]);
 
   dropOn("editor", dragLink("/Users/me/docs"));
@@ -367,8 +391,8 @@ it("drops a file on a composer as Finder would, so bb uploads it", async () => {
     "movie.mov exceeds 35 MB",
     "снимок.png is on another machine",
   ]);
-  // bb's form saw the text and the two files, never the drags themselves.
-  expect(reached).toBe(3);
+  // bb's form saw the text and the three files, never the drags themselves.
+  expect(reached).toBe(4);
   page.lifecycle.unmount();
   vi.unstubAllGlobals();
 });

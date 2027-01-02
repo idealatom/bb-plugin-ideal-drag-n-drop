@@ -22,7 +22,7 @@
   },
   "bb": {
     "name": "Ideal Drag-n-Drop",
-    "description": "Drag files from bb chats into Telegram, Finder or any other Mac app, or into another thread to attach them.",
+    "description": "Drag files and images from bb chats and side panels into another thread, Telegram, Finder or any other Mac app.",
     "branding": {
       "icon": "File"
     },
@@ -34,6 +34,7 @@
     "category": "thread-content",
     "screenshots": [
       "./screenshots/drag-between-threads.webp",
+      "./screenshots/drag-from-panel.jpg",
       "./screenshots/drag-over-thread.webp",
       "./screenshots/drag-over-composer.webp",
       "./screenshots/dropped-on-composer.webp"

@@ -14,6 +14,8 @@ const name = z
   .optional();
 
 export const dragFile = z.union([
+  /** A direct link to a machine's file, independent of the thread in view. */
+  z.object({ path: z.string().startsWith("/"), name, hostId: z.string().regex(/^[\w-]+$/) }).strict(),
   /** A file on the machine of the thread that shows it; `null` when no thread shows it. */
   z.object({ path: z.string().startsWith("/"), name, threadId: z.string().nullable() }).strict(),
   /** An upload, by its path among the project's uploads. */
@@ -70,13 +72,16 @@ export default function plugin(bb: BbPluginApi) {
       }
       return path;
     }
-    if (file.threadId !== null) {
+    let hostId = primaryHostId;
+    if ("hostId" in file) {
+      hostId = file.hostId;
+    } else if (file.threadId !== null) {
       // A thread without an environment runs on the bb server.
       const { environmentId } = await bb.sdk.threads.get({ threadId: file.threadId });
-      const hostId = environmentId === null ? primaryHostId : (await bb.sdk.environments.get({ environmentId })).hostId;
-      if (hostId !== primaryHostId) {
-        throw new experimental_PluginRpcRefusal({ code: "forbidden", message: `${file.path} is on another machine` });
-      }
+      if (environmentId !== null) hostId = (await bb.sdk.environments.get({ environmentId })).hostId;
+    }
+    if (hostId !== primaryHostId) {
+      throw new experimental_PluginRpcRefusal({ code: "forbidden", message: `${file.path} is on another machine` });
     }
     return file.path;
   }
